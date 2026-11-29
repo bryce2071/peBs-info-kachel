@@ -13,12 +13,16 @@
  *
  * Werte: Zustand oder Attribut (auch verschachtelt, z. B. „transmitter.wechsel_am“). Formate: automatisch,
  * Zahl, Text, Datum, Datum + Uhrzeit, Uhrzeit, relativ („in 3 T 4 h“), Tage bis dahin.
- * Ampel: Grundfarbe + „ab Wert → Farbe“ (Zahlen; bei Datum/Zeit die Tage bis dahin) oder „Zustand → Farbe“.
+ * Ampel: Grundfarbe + „ab Wert → Farbe“ (Zahlen; bei Datum/Zeit die Tage bis dahin) oder „Zustand → Farbe“ –
+ * als Streifen links, als ganze Kachel (kräftig, Schriftfarbe passt sich an) oder leicht getönt.
+ * Farben: Hintergrund für Karte und Kacheln, Farbwähler mit Standardfarben und eigenen, gespeicherten Farben.
+ * Container: Titel bzw. Überschrift wahlweise links als erstes Feld der Reihe; Reihen automatisch sortieren
+ * (z. B. nächster Termin zuerst).
  *
  * Quelle: https://github.com/bryce2071/info-kachel (MIT-Lizenz)
  */
 
-const IK_VERSION = "1.0.2";
+const IK_VERSION = "1.1.0";
 const NB = String.fromCharCode(160); // geschütztes Leerzeichen
 const WT = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 const ZUSTAND = "@zustand";
@@ -29,8 +33,21 @@ export const FARBEN = {
   blau: "var(--info-color, #2a78d6)",
   lila: "#8e5bd0",
   grau: "var(--disabled-text-color, #9e9e9e)",
+  gelb: "#fbc02d",
+  weiss: "#ffffff",
+  schwarz: "#212121",
+  durchsichtig: "transparent",
 };
-const FARB_NAMEN = { gruen: "Grün", orange: "Orange", rot: "Rot", blau: "Blau", lila: "Lila", grau: "Grau" };
+const FARB_NAMEN = { gruen: "Grün", orange: "Orange", rot: "Rot", blau: "Blau", lila: "Lila", grau: "Grau", gelb: "Gelb", weiss: "Weiß", schwarz: "Schwarz", durchsichtig: "durchsichtig" };
+const AMPEL_STILE = ["streifen", "voll", "leicht"];
+const SORTIERUNGEN = [
+  ["keine", "keine – wie im Editor angeordnet"],
+  ["wert_auf", "nach Wert – kleinster bzw. nächster Termin zuerst"],
+  ["wert_ab", "nach Wert – größter bzw. spätester zuerst"],
+  ["ampel_auf", "nach Ampel-Wert – kleinster zuerst"],
+  ["ampel_ab", "nach Ampel-Wert – größter zuerst"],
+  ["titel", "nach Titel (A–Z)"],
+];
 const FORMATE = [
   ["auto", "automatisch"],
   ["zahl", "Zahl"],
@@ -222,13 +239,85 @@ export function formatiere(hass, roh, opt = {}, jetzt = Date.now()) {
   return { text: kurzText(v), einheit };
 }
 
+/** Name einer Standardfarbe (gruen, Grün, GRÜN, Weiß …) oder null. */
+export function farbName(f) {
+  if (f === null || f === undefined) return null;
+  const k = String(f).trim().toLowerCase().replace(/ü/g, "ue").replace(/ä/g, "ae").replace(/ö/g, "oe").replace(/ß/g, "ss");
+  return Object.prototype.hasOwnProperty.call(FARBEN, k) ? k : null;
+}
+
 /** CSS-Farbe aus Name oder eigener Angabe. */
 export function farbeCss(f) {
-  if (!f) return null;
+  if (f === null || f === undefined) return null;
   const t = String(f).trim();
-  if (FARBEN[t]) return FARBEN[t];
+  if (!t) return null;
+  const name = farbName(t);
+  if (name) return FARBEN[name];
+  if (/^transparent$/i.test(t)) return "transparent";
   // eigene Farbe: #rrggbb, rgb(…), hsl(…), var(--…) – nur harmlose Zeichen
-  return /^(#[0-9a-f]{3,8}|rgba?[(]|hsla?[(]|var[(])/i.test(t) && /^[#a-z0-9(),.% -]+$/i.test(t) ? t : null;
+  return /^(#[0-9a-f]{3,8}|rgba?[(]|hsla?[(]|var[(])/i.test(t) && /^[#a-z0-9(),.%/ -]+$/i.test(t) ? t : null;
+}
+
+/** Anzeigename einer Farbe für Editor und Vorschau. */
+export function farbText(f) {
+  const n = farbName(f);
+  return n ? FARB_NAMEN[n] : String(f ?? "");
+}
+
+/** Farbe als {r, g, b, a} (0–255, a 0–1) aus #hex, rgb()/rgba() oder color(srgb …); sonst null. */
+export function rgbAus(s) {
+  if (s === null || s === undefined) return null;
+  const t = String(s).trim().toLowerCase();
+  if (t === "transparent") return { r: 0, g: 0, b: 0, a: 0 };
+  let m = /^#([0-9a-f]{3,8})$/.exec(t);
+  if (m) {
+    let h = m[1];
+    if (h.length === 3 || h.length === 4) h = h.split("").map((x) => x + x).join("");
+    if (h.length !== 6 && h.length !== 8) return null;
+    const n = (i) => parseInt(h.slice(i, i + 2), 16);
+    return { r: n(0), g: n(2), b: n(4), a: h.length === 8 ? n(6) / 255 : 1 };
+  }
+  // fester Hilfswert aus var(--x, #abc): der Ersatzwert zählt (die echte Farbe liest die Karte im Browser)
+  m = /^var\(\s*--[a-z0-9_-]+\s*,\s*(.+)\)$/.exec(t);
+  if (m) return rgbAus(m[1]);
+  const zahl = (x, max) => {
+    const p = String(x).trim();
+    if (p.endsWith("%")) return (parseFloat(p) / 100) * max;
+    return parseFloat(p);
+  };
+  m = /^rgba?\(([^)]*)\)$/.exec(t);
+  if (m) {
+    const teile = m[1].replace(/\//g, " ").split(/[\s,]+/).filter(Boolean);
+    if (teile.length < 3) return null;
+    const [r, g, b] = teile.slice(0, 3).map((x) => zahl(x, 255));
+    const a = teile.length > 3 ? zahl(teile[3], 1) : 1;
+    return [r, g, b, a].every(Number.isFinite) ? { r, g, b, a } : null;
+  }
+  m = /^color\(srgb\s+([^)]*)\)$/.exec(t);
+  if (m) {
+    const teile = m[1].replace(/\//g, " ").split(/\s+/).filter(Boolean);
+    if (teile.length < 3) return null;
+    const [r, g, b] = teile.slice(0, 3).map((x) => zahl(x, 1) * 255);
+    const a = teile.length > 3 ? zahl(teile[3], 1) : 1;
+    return [r, g, b, a].every(Number.isFinite) ? { r, g, b, a } : null;
+  }
+  return null;
+}
+
+/** Relative Helligkeit (0 = schwarz, 1 = weiß) nach sRGB. */
+export function helligkeit(rgb) {
+  const lin = (c) => {
+    const x = Math.max(0, Math.min(255, c)) / 255;
+    return x <= 0.04045 ? x / 12.92 : Math.pow((x + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * lin(rgb.r) + 0.7152 * lin(rgb.g) + 0.0722 * lin(rgb.b);
+}
+
+/** Passende Schrift auf einer Hintergrundfarbe: "hell", "dunkel" oder null (durchsichtig/unbekannt). */
+export function schriftFuer(farbe) {
+  const rgb = typeof farbe === "object" && farbe ? farbe : rgbAus(farbe);
+  if (!rgb || rgb.a < 0.5) return null;
+  return helligkeit(rgb) < 0.3 ? "hell" : "dunkel";
 }
 
 /** Ampelfarbe (CSS) einer Kachel oder null. */
@@ -278,12 +367,17 @@ function optionen(hass, x, tz) {
   return { format: x.format, nachkommastellen: x.nachkommastellen, einheit: x.einheit, tz, sprache: (hass && hass.locale && hass.locale.language) || "de" };
 }
 
-/** HTML einer Kachel (ohne Rahmen). innen = Kachel im Container (grauer Hintergrund). */
-export function kachelHtml(cfg, hass, jetzt = Date.now(), innen = false, index = 0, reihe = 0) {
+/** HTML einer Kachel (ohne Rahmen). innen = Kachel im Container (grauer Hintergrund).
+ *  vorgaben (aus dem Container): hintergrund = Hintergrund aller Kacheln, ampel_stil = Darstellung der Ampel. */
+export function kachelHtml(cfg, hass, jetzt = Date.now(), innen = false, index = 0, reihe = 0, vorgaben = {}) {
   const tz = hass && hass.config ? hass.config.time_zone : undefined;
   const haupt = cfg.entity ? wertHolen(hass, cfg.entity, cfg.attribut) : { fehlt: true };
   const hw = cfg.entity ? formatiere(hass, haupt, optionen(hass, cfg, tz), jetzt) : { text: "–", einheit: "", leer: true };
   const farbe = ampelFarbe(cfg, hass, haupt, jetzt);
+  const astil = farbe ? ampelStil(cfg, vorgaben && vorgaben.ampel_stil) : "streifen";
+  const hg = farbeCss(cfg.hintergrund) || farbeCss(vorgaben && vorgaben.hintergrund);
+  // Schriftfarbe passt sich an, wo die Karte selbst eine Fläche einfärbt (eigener Hintergrund, ganze Kachel in Ampelfarbe)
+  const kontrast = !!hg || astil === "voll";
   const zeilen = (cfg.zeilen || []).map((z) => {
     let text;
     let einheit = "";
@@ -301,8 +395,10 @@ export function kachelHtml(cfg, hass, jetzt = Date.now(), innen = false, index =
   const fehlt = cfg.entity && haupt.fehlt;
   const breite = innen && Number(cfg.breite) > 1 ? Math.min(6, Math.round(Number(cfg.breite))) : 0;
   const klickbar = cfg.aktion !== "keine" && (cfg.aktion === "seite" ? !!cfg.pfad : !!cfg.entity);
-  const stil = (farbe ? `--ik-farbe:${farbe};` : "") + (breite ? `grid-column:span ${breite};` : "");
-  return `<div class="ik${innen ? " innen" : ""}${farbe ? " farbig" : ""}${klickbar ? " klickbar" : ""}" data-r="${reihe}" data-i="${index}"${stil ? ` style="${stil}"` : ""}${klickbar ? ` role="button" tabindex="0"` : ""}>
+  const stil = (farbe ? `--ik-farbe:${farbe};` : "") + (hg ? `--ik-hg:${hg};` : "") + (breite ? `grid-column:span ${breite};` : "");
+  const klassen = (innen ? " innen" : "") + (farbe ? " farbig" : "") + (farbe && astil !== "streifen" ? " " + astil : "") + (hg ? " hg" : "")
+    + (kontrast ? " kontrast" : "") + (klickbar ? " klickbar" : "");
+  return `<div class="ik${klassen}" data-r="${reihe}" data-i="${index}"${stil ? ` style="${stil}"` : ""}${klickbar ? ` role="button" tabindex="0"` : ""}>
   <div class="kopf"><ha-icon icon="${esc(standardIcon(hass, cfg))}"></ha-icon><span class="titel">${esc(standardTitel(hass, cfg))}</span></div>
   ${cfg.entity ? `<div class="haupt${px ? " fest" : " auto"}"${px ? ` style="font-size:${px}px"` : ""}><span class="wert">${esc(fehlt ? "?" : hw.text)}</span>${hw.einheit && !fehlt ? `<span class="einheit">${esc(hw.einheit)}</span>` : ""}</div>` : ""}
   ${zeilen ? `<div class="zeilen">${zeilen}</div>` : ""}
@@ -315,8 +411,65 @@ export function reihenVon(cfg) {
   if (cfg && Array.isArray(cfg.reihen)) {
     return cfg.reihen.filter((r) => r && typeof r === "object").map((r) => ({ ...r, kacheln: Array.isArray(r.kacheln) ? r.kacheln : [] }));
   }
-  if (cfg && Array.isArray(cfg.kacheln)) return [{ kacheln: cfg.kacheln }];
+  if (cfg && Array.isArray(cfg.kacheln)) return [{ kacheln: cfg.kacheln, sortierung: cfg.sortierung }];
   return [];
+}
+
+const LEER_WERTE = ["", "unknown", "unavailable", "none", "null"];
+
+/** Sortierschlüssel einer Kachel: rang 0 = Zahl/Datum (n), 1 = Text (s), 2 = kein Wert (immer ans Ende). */
+export function sortierSchluessel(k, art, hass, jetzt = Date.now()) {
+  if (art === "titel") return { rang: 1, s: String(standardTitel(hass, k) || "") };
+  let roh;
+  let zahlNach = "wert";
+  const a = (k && k.ampel) || {};
+  if (art === "ampel" && a.modus && a.modus !== "aus") {
+    roh = a.entity ? wertHolen(hass, a.entity, a.attribut) : a.attribut ? wertHolen(hass, k.entity, a.attribut) : wertHolen(hass, k.entity, k.attribut);
+    zahlNach = a.modus === "zustaende" ? "text" : "ampel";
+  } else {
+    roh = k && k.entity ? wertHolen(hass, k.entity, k.attribut) : { fehlt: true };
+  }
+  if (!roh || roh.fehlt) return { rang: 2 };
+  const v = roh.wert;
+  if (v === null || v === undefined || (typeof v === "string" && LEER_WERTE.includes(v.trim().toLowerCase()))) return { rang: 2 };
+  if (zahlNach !== "text") {
+    if (typeof v === "string" && istDatum(v)) {
+      const t = zeitstempel(v.trim());
+      if (!Number.isNaN(t)) return { rang: 0, n: zahlNach === "ampel" ? (t - jetzt) / 86400000 : t };
+    }
+    const n = zahlWert(v, jetzt);
+    if (n !== null) return { rang: 0, n };
+  }
+  if (typeof v === "object") return { rang: 1, s: kurzText(v) };
+  return { rang: 1, s: String(v) };
+}
+
+/** Reihenfolge der Kacheln einer Reihe als Liste der ursprünglichen Indizes (bei Gleichstand wie im Editor). */
+export function sortierteIndizes(kacheln, modus, hass, jetzt = Date.now()) {
+  const idx = (kacheln || []).map((_, i) => i);
+  if (!modus || modus === "keine") return idx;
+  const art = modus === "titel" ? "titel" : String(modus).startsWith("ampel") ? "ampel" : String(modus).startsWith("wert") ? "wert" : null;
+  if (!art) return idx;
+  const ab = String(modus).endsWith("_ab");
+  const sch = kacheln.map((k) => sortierSchluessel(k || {}, art, hass, jetzt));
+  idx.sort((i, j) => {
+    const p = sch[i];
+    const q = sch[j];
+    if (p.rang !== q.rang) return p.rang - q.rang;
+    let d = 0;
+    if (p.rang === 0) d = p.n - q.n;
+    else if (p.rang === 1) d = p.s.localeCompare(q.s, "de", { numeric: true, sensitivity: "base" });
+    if (ab) d = -d;
+    return d || i - j;
+  });
+  return idx;
+}
+
+/** Ampel-Darstellung einer Kachel: eigene Einstellung, sonst die des Containers, sonst Streifen. */
+export function ampelStil(cfg, vorgabe) {
+  const s = cfg && cfg.ampel ? cfg.ampel.stil : undefined;
+  if (AMPEL_STILE.includes(s)) return s;
+  return AMPEL_STILE.includes(vorgabe) ? vorgabe : "streifen";
 }
 
 /** Alle Attribute einer Entität (verschachtelt als Pfad) mit Vorschau – für die Auswahl im Editor. */
@@ -363,7 +516,13 @@ const KACHEL_CSS = `
 .ik { box-sizing: border-box; position: relative; display: flex; flex-direction: column; gap: 1px; min-width: 0; height: 100%;
   border-radius: var(--ha-card-border-radius, 12px); padding: 9px 11px; overflow: hidden; color: var(--primary-text-color);
   border-left: 4px solid var(--ik-farbe, transparent); }
-.ik.innen { border-radius: 12px; background: var(--secondary-background-color, rgba(127,127,127,.08)); }
+.ik.innen { border-radius: 12px; background-color: var(--secondary-background-color, rgba(127,127,127,.08)); }
+.ik.hg { background-color: var(--ik-hg); }
+.ik.voll.farbig { background-color: var(--ik-farbe); border-left-color: transparent; }
+.ik.leicht.farbig { --ik-tint: color-mix(in srgb, var(--ik-farbe) 24%, transparent); background-image: linear-gradient(var(--ik-tint), var(--ik-tint)); }
+.ik.schrift-hell { --primary-text-color: #ffffff; --secondary-text-color: rgba(255,255,255,.82); color: var(--primary-text-color); }
+.ik.schrift-dunkel { --primary-text-color: rgba(0,0,0,.87); --secondary-text-color: rgba(0,0,0,.64); color: var(--primary-text-color); }
+.ik.schrift-hell .zl.warn, .ik.schrift-dunkel .zl.warn { color: var(--primary-text-color); font-weight: 600; }
 .ik.klickbar { cursor: pointer; }
 .ik:focus-visible { outline: 2px solid var(--primary-color); outline-offset: -2px; }
 .kopf { display: flex; align-items: center; gap: 6px; font-size: .84em; color: var(--secondary-text-color); min-width: 0; margin-bottom: 2px; }
@@ -386,8 +545,18 @@ ha-card { height: 100%; overflow: hidden; }
 
 const CONTAINER_CSS = `
 ha-card { padding: 10px 12px 12px; }
-.karten-titel { display: flex; align-items: center; gap: 8px; font-size: 1.1em; font-weight: 500; margin: 2px 2px 10px; }
+.karten-titel { display: flex; align-items: center; gap: 8px; font-size: 1.1em; font-weight: 500; margin: 2px 2px 10px; color: var(--primary-text-color); }
 .karten-titel ha-icon { --mdc-icon-size: 20px; color: var(--secondary-text-color); }
+.titel-zelle { box-sizing: border-box; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 4px;
+  min-width: 0; padding: 6px 6px 6px 4px; color: var(--primary-text-color); font-weight: 500; line-height: 1.25; }
+.titel-zelle.karte { font-size: 1.1em; }
+.titel-zelle.reihe { font-size: .95em; color: var(--secondary-text-color); }
+.titel-zelle ha-icon { --mdc-icon-size: 26px; color: var(--secondary-text-color); flex: none; }
+.titel-zelle span { max-width: 100%; overflow: hidden; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; }
+ha-card.karte-hell .karten-titel, ha-card.karte-hell .reihen-kopf, ha-card.karte-hell .titel-zelle, ha-card.karte-hell .leer {
+  --primary-text-color: #ffffff; --secondary-text-color: rgba(255,255,255,.82); }
+ha-card.karte-dunkel .karten-titel, ha-card.karte-dunkel .reihen-kopf, ha-card.karte-dunkel .titel-zelle, ha-card.karte-dunkel .leer {
+  --primary-text-color: rgba(0,0,0,.87); --secondary-text-color: rgba(0,0,0,.64); }
 .reihe + .reihe { margin-top: 12px; }
 .reihen-kopf { display: flex; align-items: center; gap: 6px; font-size: .9em; font-weight: 500; color: var(--secondary-text-color); margin: 2px 2px 6px; min-width: 0; }
 .reihen-kopf span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -413,6 +582,24 @@ function schriftAnpassen(wurzel) {
       h.style.fontSize = gr + "px";
       n++;
     }
+  }
+}
+
+// Schriftfarbe auf eingefärbten Flächen: hell oder dunkel je nach der vom Browser aufgelösten Hintergrundfarbe
+// (so zählen auch Farben aus dem Design wie var(--primary-color)). Durchsichtige Kacheln richten sich nach der Karte.
+function kontrastAnpassen(wurzel) {
+  if (typeof getComputedStyle !== "function") return;
+  const karte = wurzel.querySelector("ha-card.kontrast-karte");
+  let kk = null;
+  if (karte) {
+    kk = schriftFuer(rgbAus(getComputedStyle(karte).backgroundColor));
+    karte.classList.toggle("karte-hell", kk === "hell");
+    karte.classList.toggle("karte-dunkel", kk === "dunkel");
+  }
+  for (const el of wurzel.querySelectorAll(".ik.kontrast")) {
+    const k = schriftFuer(rgbAus(getComputedStyle(el).backgroundColor)) || kk;
+    el.classList.toggle("schrift-hell", k === "hell");
+    el.classList.toggle("schrift-dunkel", k === "dunkel");
   }
 }
 
@@ -463,8 +650,8 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       const alt = this._hass;
       this._hass = h;
       if (!this._cfg) return;
-      // nur neu zeichnen, wenn sich eine beteiligte Entität geändert hat
-      if (alt && this._ents && this._ents.every((e) => alt.states[e] === h.states[e])) return;
+      // nur neu zeichnen, wenn sich eine beteiligte Entität (oder das Design) geändert hat
+      if (alt && this._ents && alt.themes === h.themes && this._ents.every((e) => alt.states[e] === h.states[e])) return;
       this._zeichnen();
     }
 
@@ -493,7 +680,10 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       if (html !== this._html) {
         this._html = html;
         this.shadowRoot.innerHTML = html;
+        // ha-card ist beim ersten Zeichnen evtl. noch nicht fertig – Schriftfarbe einen Takt später noch einmal prüfen
+        if (typeof requestAnimationFrame === "function" && html.includes("kontrast")) requestAnimationFrame(() => kontrastAnpassen(this.shadowRoot));
       }
+      kontrastAnpassen(this.shadowRoot);
       schriftAnpassen(this.shadowRoot);
     }
   }
@@ -570,13 +760,21 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
       const stil = `--ik-min:${min}px;${sp ? `--ik-spalten:${sp};` : ""}${hoehe ? `--ik-hoehe:${hoehe}px;` : ""}`;
       const klasse = sp ? " fest" : c.strecken ? " strecken" : "";
       const jetzt = Date.now();
+      const vorgaben = { hintergrund: c.kachel_hintergrund, ampel_stil: c.ampel_stil };
+      const zelle = (art, t, icon) => `<div class="titel-zelle ${art}">${icon ? `<ha-icon icon="${esc(icon)}"></ha-icon>` : ""}${t ? `<span>${esc(t)}</span>` : ""}</div>`;
+      // Kartentitel links = erstes Feld der ersten Reihe (statt einer eigenen Zeile darüber)
+      const titelLinks = !!c.titel_links && !!(c.titel || c.icon) && this._reihen.length > 0;
       const reihen = this._reihen.map((r, ri) => {
-        const kopf = r.titel || r.icon ? `<div class="reihen-kopf">${r.icon ? `<ha-icon icon="${esc(r.icon)}"></ha-icon>` : ""}<span>${esc(r.titel || "")}</span></div>` : "";
-        const kacheln = r.kacheln.map((k, i) => kachelHtml(k, this._hass, jetzt, true, i, ri)).join("");
-        return `<div class="reihe">${kopf}<div class="raster${klasse}" style="${stil}">${kacheln || `<div class="leer">keine Kacheln</div>`}</div></div>`;
+        const links = !!r.titel_links && !!(r.titel || r.icon);
+        const kopf = (r.titel || r.icon) && !links ? `<div class="reihen-kopf">${r.icon ? `<ha-icon icon="${esc(r.icon)}"></ha-icon>` : ""}<span>${esc(r.titel || "")}</span></div>` : "";
+        const vorn = (titelLinks && ri === 0 ? zelle("karte", c.titel, c.icon) : "") + (links ? zelle("reihe", r.titel, r.icon) : "");
+        const kacheln = sortierteIndizes(r.kacheln, r.sortierung, this._hass, jetzt).map((i) => kachelHtml(r.kacheln[i], this._hass, jetzt, true, i, ri, vorgaben)).join("");
+        return `<div class="reihe">${kopf}<div class="raster${klasse}" style="${stil}">${vorn}${kacheln || `<div class="leer">keine Kacheln</div>`}</div></div>`;
       }).join("");
-      const titel = c.titel ? `<div class="karten-titel">${c.icon ? `<ha-icon icon="${esc(c.icon)}"></ha-icon>` : ""}<span>${esc(c.titel)}</span></div>` : "";
-      return `<style>${KACHEL_CSS}${CONTAINER_CSS}</style><ha-card>${titel}${reihen || `<div class="leer">Noch keine Kacheln – im Editor hinzufügen.</div>`}</ha-card>`;
+      const titel = c.titel && !titelLinks ? `<div class="karten-titel">${c.icon ? `<ha-icon icon="${esc(c.icon)}"></ha-icon>` : ""}<span>${esc(c.titel)}</span></div>` : "";
+      const hg = farbeCss(c.hintergrund);
+      const karte = hg ? `<ha-card class="kontrast-karte" style="--ha-card-background:${hg};">` : "<ha-card>";
+      return `<style>${KACHEL_CSS}${CONTAINER_CSS}</style>${karte}${titel}${reihen || `<div class="leer">Noch keine Kacheln – im Editor hinzufügen.</div>`}</ha-card>`;
     }
 
     _klick(e) {
@@ -609,9 +807,11 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
   };
   const HILFE_ZEILE = { entity: "leer = Entität der Kachel", text: "fester Text statt eines Werts (nur ohne Entität und Wert)" };
   const HILFE_AMPEL = { entity: "leer = Wert der Kachel" };
-  const LABEL_KARTE = { titel: "Titel der Karte", min_hoehe: "Mindesthöhe je Kachel (px)", strecken: "Kacheln auf die ganze Breite strecken" };
-  const HILFE_KARTE = { titel: "optional, über allen Reihen", spalten: "automatisch = so viele, wie nebeneinander passen", icon: "" };
-  const LABEL_REIHE = { titel: "Überschrift" };
+  const LABEL_KARTE = { titel: "Titel der Karte", min_hoehe: "Mindesthöhe je Kachel (px)", strecken: "Kacheln auf die ganze Breite strecken",
+    titel_links: "Titel links als erstes Feld (statt darüber)", ampel_stil: "Ampelfarbe zeigen als" };
+  const HILFE_KARTE = { titel: "optional – über allen Reihen oder links in der ersten Reihe", spalten: "automatisch = so viele, wie nebeneinander passen", icon: "",
+    ampel_stil: "gilt für alle Kacheln; einzelne Kacheln können es unter „Ampel“ ändern" };
+  const LABEL_REIHE = { titel: "Überschrift", sortierung: "Sortierung", titel_links: "Überschrift links als erstes Feld (statt darüber)" };
 
   // HA lädt seine Formular-Bausteine (ha-form, Auswahlfelder, Sortierhilfe) erst mit einem Editor –
   // einmal den Editor der Entitäten-Karte laden, dann sind sie da.
@@ -686,7 +886,385 @@ if (typeof HTMLElement !== "undefined" && typeof customElements !== "undefined")
   }
 
   const FORMAT_OPT = FORMATE.map(([value, label]) => ({ value, label }));
-  const FARB_OPT = Object.entries(FARB_NAMEN).map(([value, label]) => ({ value, label }));
+  const SORT_OPT = SORTIERUNGEN.map(([value, label]) => ({ value, label }));
+  const STIL_TEXTE = { streifen: "Streifen links", voll: "ganze Kachel (kräftig)", leicht: "ganze Kachel (leicht getönt)" };
+  const STIL_OPT = AMPEL_STILE.map((value) => ({ value, label: STIL_TEXTE[value] }));
+  const ALLE_FARBEN = Object.keys(FARBEN);
+  const AMPEL_FARBEN = ALLE_FARBEN.filter((n) => n !== "durchsichtig");
+
+  // ---------- Farbwähler mit Standardfarben und eigenen, gespeicherten Farben ----------
+  // Eigene Farben liegen in den Benutzerdaten von Home Assistant (gelten auf allen Geräten dieses Benutzers),
+  // ersatzweise im Browser.
+  const FARB_SPEICHER = "info-kachel-farben";
+  const MAX_EIGENE = 24;
+  let eigeneFarben = null;
+  let eigeneLaden = null;
+  const farbHoerer = new Set();
+
+  function farbenNorm(liste) {
+    const aus = [];
+    for (const x of Array.isArray(liste) ? liste : []) {
+      if (typeof x !== "string") continue;
+      const t = x.trim();
+      if (!t || farbName(t) || /^transparent$/i.test(t) || !farbeCss(t)) continue;
+      if (aus.some((y) => y.toLowerCase() === t.toLowerCase())) continue;
+      aus.push(t);
+      if (aus.length >= MAX_EIGENE) break;
+    }
+    return aus;
+  }
+
+  function lokaleFarben() {
+    try {
+      return farbenNorm(JSON.parse(localStorage.getItem(FARB_SPEICHER) || "[]"));
+    } catch (e) {
+      return [];
+    }
+  }
+
+  function eigeneFarbenLaden(hass) {
+    if (eigeneFarben) return Promise.resolve(eigeneFarben);
+    if (!hass) return Promise.resolve(lokaleFarben());
+    if (!eigeneLaden) {
+      eigeneLaden = (async () => {
+        let liste = null;
+        try {
+          if (typeof hass.callWS === "function") {
+            const r = await hass.callWS({ type: "frontend/get_user_data", key: FARB_SPEICHER });
+            if (r && Array.isArray(r.value)) liste = r.value;
+          }
+        } catch (e) {
+          /* egal – dann die Farben aus dem Browser */
+        }
+        eigeneFarben = liste ? farbenNorm(liste) : lokaleFarben();
+        for (const f of farbHoerer) f();
+        return eigeneFarben;
+      })();
+    }
+    return eigeneLaden;
+  }
+
+  async function eigeneFarbenSetzen(hass, liste) {
+    eigeneFarben = farbenNorm(liste);
+    for (const f of farbHoerer) f();
+    try {
+      localStorage.setItem(FARB_SPEICHER, JSON.stringify(eigeneFarben));
+    } catch (e) {
+      /* egal */
+    }
+    try {
+      if (hass && typeof hass.callWS === "function") await hass.callWS({ type: "frontend/set_user_data", key: FARB_SPEICHER, value: eigeneFarben });
+    } catch (e) {
+      /* egal – bleibt im Browser gespeichert */
+    }
+  }
+
+  async function eigeneFarbeMerken(hass, farbe) {
+    const t = String(farbe || "").trim();
+    if (!t || farbName(t) || !farbeCss(t) || /^transparent$/i.test(t)) return;
+    const liste = await eigeneFarbenLaden(hass);
+    await eigeneFarbenSetzen(hass, [t, ...liste.filter((x) => x.toLowerCase() !== t.toLowerCase())]);
+  }
+
+  async function eigeneFarbeLoeschen(hass, farbe) {
+    const liste = await eigeneFarbenLaden(hass);
+    await eigeneFarbenSetzen(hass, liste.filter((x) => x.toLowerCase() !== String(farbe).toLowerCase()));
+  }
+
+  function hexAus(rgb) {
+    return "#" + [rgb.r, rgb.g, rgb.b].map((x) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, "0")).join("");
+  }
+
+  const farbSchluessel = (x) => farbName(x) || String(x ?? "").trim().toLowerCase();
+
+  const FW_CSS = `
+:host { display: block; min-width: 0; }
+.fw { display: flex; flex-direction: column; min-width: 0; }
+.feld { display: flex; align-items: center; gap: 10px; min-height: 52px; box-sizing: border-box; padding: 6px 8px 6px 12px; cursor: pointer;
+  border-radius: 4px 4px 0 0; background: var(--input-fill-color, var(--mdc-text-field-fill-color, rgba(127,127,127,.08)));
+  border-bottom: 1px solid var(--input-idle-line-color, var(--mdc-text-field-idle-line-color, rgba(127,127,127,.55))); outline: none; user-select: none; }
+.feld:focus-visible { border-bottom: 2px solid var(--primary-color); }
+.texte { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.lab { font-size: .75em; color: var(--secondary-text-color); line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name { color: var(--primary-text-color); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name.leer { color: var(--secondary-text-color); }
+.vorschau { width: 26px; height: 26px; border-radius: 50%; flex: none; box-sizing: border-box; border: 1px solid rgba(127,127,127,.5); background: var(--c, transparent); }
+.vorschau.ohne { border-style: dashed; background: none; }
+.dreh { color: var(--secondary-text-color); display: inline-flex; transition: transform .15s; }
+.fw.offen .dreh { transform: rotate(180deg); }
+.palette { display: none; flex-direction: column; gap: 10px; padding: 10px 8px 10px; border: 1px solid var(--divider-color, rgba(127,127,127,.3)); border-top: 0; border-radius: 0 0 8px 8px; }
+.fw.offen .palette { display: flex; }
+.gruppe { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.glab { font-size: .8em; color: var(--secondary-text-color); flex-basis: 100%; }
+.sw { position: relative; width: 30px; height: 30px; border-radius: 50%; border: 1px solid rgba(127,127,127,.5); padding: 0; margin: 0; cursor: pointer; box-sizing: border-box;
+  background: var(--c, transparent); display: inline-flex; align-items: center; justify-content: center; color: var(--secondary-text-color); flex: none; font: inherit; }
+.sw.durch, .vorschau.durch { background: repeating-conic-gradient(#c8c8c8 0 25%, #ffffff 0 50%) 50% / 10px 10px; }
+.sw[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--card-background-color, #fff), 0 0 0 4px var(--primary-color); }
+.sw ha-icon { --mdc-icon-size: 18px; pointer-events: none; }
+.sw.leer { background: none; border-style: dashed; }
+.sw.neu { border-style: dashed; color: var(--primary-color); overflow: hidden; }
+.sw.neu input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; border: 0; padding: 0; margin: 0; }
+.sw.weg::after { content: "×"; position: absolute; top: -5px; right: -5px; width: 16px; height: 16px; border-radius: 50%; background: var(--error-color, #db4437);
+  color: #fff; font-size: 13px; line-height: 15px; text-align: center; }
+.sw.stift.an { background: var(--primary-color); color: var(--text-primary-color, #fff); border-color: transparent; }
+.code { display: flex; gap: 6px; align-items: center; }
+.code input { flex: 1; min-width: 0; font: inherit; font-size: .9em; padding: 7px 9px; border-radius: 6px; border: 1px solid var(--divider-color, rgba(127,127,127,.4));
+  background: var(--card-background-color, transparent); color: var(--primary-text-color); }
+.code input.fehler { border-color: var(--error-color, #db4437); }
+.code button { font: inherit; font-size: .85em; border: 1px solid var(--divider-color, rgba(127,127,127,.4)); background: none; color: var(--primary-color);
+  border-radius: 14px; padding: 6px 11px; cursor: pointer; white-space: nowrap; }
+`;
+
+  class IkFarbwahl extends HTMLElement {
+    constructor() {
+      super();
+      this.attachShadow({ mode: "open" });
+      this._wert = "";
+      this._label = "Farbe";
+      this._leer = "keine";
+      this._presets = ALLE_FARBEN;
+      this._offen = false;
+      this._weg = false; // eigene Farben löschen
+      this._hoerer = () => this._zeichnen();
+    }
+
+    set hass(h) {
+      this._hass = h;
+      if (h && !eigeneFarben) eigeneFarbenLaden(h);
+    }
+
+    get hass() {
+      return this._hass;
+    }
+
+    set label(t) {
+      this._label = String(t ?? "");
+      this._zeichnen();
+    }
+
+    set leerText(t) {
+      this._leer = String(t ?? "");
+      this._standard = null;
+      this._zeichnen();
+    }
+
+    set presets(l) {
+      this._presets = Array.isArray(l) ? l : ALLE_FARBEN;
+      this._standard = null;
+      this._zeichnen();
+    }
+
+    get value() {
+      return this._wert;
+    }
+
+    set value(v) {
+      const w = v === undefined || v === null ? "" : String(v);
+      if (w === this._wert) return;
+      this._wert = w;
+      this._zeichnen();
+    }
+
+    connectedCallback() {
+      farbHoerer.add(this._hoerer);
+      if (this._hass && !eigeneFarben) eigeneFarbenLaden(this._hass);
+      this._zeichnen();
+    }
+
+    disconnectedCallback() {
+      farbHoerer.delete(this._hoerer);
+    }
+
+    _aufbau() {
+      if (this._fertig) return;
+      this._fertig = true;
+      const r = this.shadowRoot;
+      r.innerHTML = `<style>${FW_CSS}</style>
+<div class="fw">
+  <div class="feld" role="button" tabindex="0" aria-expanded="false">
+    <span class="vorschau"></span>
+    <span class="texte"><span class="lab"></span><span class="name"></span></span>
+    <span class="dreh"><ha-icon icon="mdi:menu-down"></ha-icon></span>
+  </div>
+  <div class="palette">
+    <div class="gruppe standard"></div>
+    <div class="gruppe eigene"></div>
+    <div class="code"><input type="text" spellcheck="false" autocomplete="off" aria-label="Farbe als Code" placeholder="#rrggbb, rgb(…) oder var(--…)"><button type="button">übernehmen</button></div>
+  </div>
+</div>`;
+      const feld = r.querySelector(".feld");
+      feld.addEventListener("click", () => this._umschalten());
+      feld.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          this._umschalten();
+        } else if (e.key === "Escape" && this._offen) {
+          // nur den Farbwähler schließen, nicht den Dialog von HA
+          e.preventDefault();
+          e.stopPropagation();
+          this._umschalten(false);
+        }
+      });
+      const inp = r.querySelector(".code input");
+      const uebernehmen = () => {
+        const t = inp.value.trim();
+        if (!t) {
+          this._waehlen("");
+          return;
+        }
+        if (!farbeCss(t)) {
+          inp.classList.add("fehler");
+          return;
+        }
+        inp.classList.remove("fehler");
+        const w = /^transparent$/i.test(t) ? "durchsichtig" : farbName(t) || t;
+        if (w === t) eigeneFarbeMerken(this._hass, t);
+        this._waehlen(w);
+      };
+      // Tasten nicht an HA weitergeben (sonst schließt z. B. Esc den Dialog)
+      inp.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.key === "Enter") {
+          e.preventDefault();
+          uebernehmen();
+        }
+      });
+      inp.addEventListener("input", () => inp.classList.remove("fehler"));
+      r.querySelector(".code button").addEventListener("click", uebernehmen);
+    }
+
+    _knopf(wert, titel, art) {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "sw" + (art ? " " + art : "") + (wert === "durchsichtig" ? " durch" : "");
+      b.dataset.w = wert;
+      b.title = titel;
+      b.setAttribute("aria-label", titel);
+      if (art === "leer") b.innerHTML = `<ha-icon icon="mdi:close"></ha-icon>`;
+      else if (wert !== "durchsichtig") b.style.setProperty("--c", farbeCss(wert) || "transparent");
+      b.addEventListener("click", () => {
+        if (art === "eigen" && this._weg) eigeneFarbeLoeschen(this._hass, wert);
+        else this._waehlen(wert);
+      });
+      return b;
+    }
+
+    _standardBauen() {
+      const g = this.shadowRoot.querySelector(".gruppe.standard");
+      g.innerHTML = "";
+      g.appendChild(this._knopf("", this._leer, "leer"));
+      for (const n of this._presets) if (FARBEN[n]) g.appendChild(this._knopf(n, FARB_NAMEN[n] || n));
+    }
+
+    _eigeneBauen() {
+      const g = this.shadowRoot.querySelector(".gruppe.eigene");
+      const liste = eigeneFarben || [];
+      if (!liste.length) this._weg = false;
+      g.innerHTML = "";
+      const lab = document.createElement("span");
+      lab.className = "glab";
+      lab.textContent = !liste.length ? "Eigene Farben – mit + eine Farbe wählen, sie wird hier gespeichert" : this._weg ? "Eigene Farben – zum Löschen antippen" : "Eigene Farben";
+      g.appendChild(lab);
+      for (const f of liste) {
+        const b = this._knopf(f, f, "eigen");
+        if (this._weg) b.classList.add("weg");
+        g.appendChild(b);
+      }
+      // neue Farbe mit dem Farbwähler des Systems
+      const neu = document.createElement("label");
+      neu.className = "sw neu";
+      neu.title = "neue Farbe wählen";
+      neu.innerHTML = `<ha-icon icon="mdi:plus"></ha-icon><input type="color" aria-label="neue Farbe wählen">`;
+      const inp = neu.querySelector("input");
+      inp.addEventListener("change", () => {
+        const v = String(inp.value || "").toLowerCase();
+        if (!/^#[0-9a-f]{6}$/.test(v)) return;
+        eigeneFarbeMerken(this._hass, v);
+        this._waehlen(v);
+      });
+      g.appendChild(neu);
+      if (liste.length) {
+        const st = document.createElement("button");
+        st.type = "button";
+        st.className = "sw stift" + (this._weg ? " an" : "");
+        st.title = this._weg ? "Löschen beenden" : "eigene Farben löschen";
+        st.setAttribute("aria-label", st.title);
+        st.innerHTML = `<ha-icon icon="${this._weg ? "mdi:check" : "mdi:pencil-outline"}"></ha-icon>`;
+        st.addEventListener("click", () => {
+          this._weg = !this._weg;
+          this._zeichnen();
+        });
+        g.appendChild(st);
+      }
+    }
+
+    _zeichnen() {
+      this._aufbau();
+      const r = this.shadowRoot;
+      if (!this._standard) {
+        this._standard = true;
+        this._standardBauen();
+      }
+      const schl = JSON.stringify([eigeneFarben || [], this._weg]);
+      if (schl !== this._eigenSchl) {
+        this._eigenSchl = schl;
+        this._eigeneBauen();
+      }
+      r.querySelector(".fw").classList.toggle("offen", this._offen);
+      r.querySelector(".feld").setAttribute("aria-expanded", String(this._offen));
+      r.querySelector(".lab").textContent = this._label;
+      const css = farbeCss(this._wert);
+      const vs = r.querySelector(".vorschau");
+      vs.classList.toggle("durch", css === "transparent");
+      vs.classList.toggle("ohne", !css);
+      vs.style.setProperty("--c", css && css !== "transparent" ? css : "transparent");
+      const nm = r.querySelector(".name");
+      nm.textContent = !this._wert ? this._leer : css ? farbText(this._wert) : `${this._wert} (unbekannte Farbe)`;
+      nm.classList.toggle("leer", !this._wert);
+      const w = farbSchluessel(this._wert);
+      for (const b of r.querySelectorAll(".sw[data-w]")) b.setAttribute("aria-pressed", String(farbSchluessel(b.dataset.w) === w));
+      const start = rgbAus(css || "");
+      const farbe = r.querySelector(".sw.neu input");
+      if (farbe) farbe.value = start && start.a > 0 ? hexAus(start) : "#3a86ff";
+      const code = r.querySelector(".code input");
+      if (code && r.activeElement !== code) {
+        code.value = this._wert && !farbName(this._wert) ? this._wert : "";
+        code.classList.remove("fehler");
+      }
+    }
+
+    _umschalten(an) {
+      this._offen = an === undefined ? !this._offen : !!an;
+      if (!this._offen) this._weg = false;
+      this.toggleAttribute("offen", this._offen);
+      this._zeichnen();
+    }
+
+    _waehlen(w) {
+      this._wert = w;
+      this._offen = false;
+      this._weg = false;
+      this.toggleAttribute("offen", false);
+      this._zeichnen();
+      this.dispatchEvent(new CustomEvent("farbe-geaendert", { detail: { value: w } }));
+    }
+  }
+
+  if (!customElements.get("ik-farbwahl")) customElements.define("ik-farbwahl", IkFarbwahl);
+
+  function farbwahl(hass, label, leer, wert, onChange, presets) {
+    const fw = document.createElement("ik-farbwahl");
+    fw.label = label;
+    fw.leerText = leer;
+    if (presets) fw.presets = presets;
+    fw.hass = hass;
+    fw.value = wert || "";
+    fw.addEventListener("farbe-geaendert", (e) => {
+      e.stopPropagation();
+      onChange(e.detail.value || "");
+    });
+    return fw;
+  }
 
   const EDITOR_CSS = `
 :host { display: block; }
@@ -723,6 +1301,11 @@ h3:first-child { margin-top: 2px; }
 .reihe-box .knoepfe { margin-top: 8px; }
 .griff { cursor: grab; color: var(--secondary-text-color); display: inline-flex; touch-action: none; }
 .griff ha-icon { --mdc-icon-size: 20px; }
+.ampelzeile { flex-wrap: wrap; }
+.ampelzeile > ha-form { flex: 1 1 110px; min-width: 0; }
+.ampelzeile > ik-farbwahl { flex: 1 1 150px; }
+.ampelzeile > ik-farbwahl[offen] { flex-basis: 100%; order: 5; }
+.ampelzeile > .kn { margin-top: 12px; }
 `;
 
   class InfoKachelEditor extends HTMLElement {
@@ -736,7 +1319,7 @@ h3:first-child { margin-top: 2px; }
 
     set hass(h) {
       this._hass = h;
-      for (const f of this.shadowRoot.querySelectorAll("ha-form")) f.hass = h;
+      for (const f of this.shadowRoot.querySelectorAll("ha-form, ik-farbwahl")) f.hass = h;
       this._vorschau();
     }
 
@@ -810,6 +1393,10 @@ h3:first-child { margin-top: 2px; }
         breite: this._eingebettet && v.breite && v.breite !== "1" ? Number(v.breite) : undefined }));
       this._formen.kopf.dataset.form = "kopf";
       ed.appendChild(this._formen.kopf);
+      this._fwHg = farbwahl(this._hass, "Hintergrund der Kachel", this._eingebettet ? "wie im Container eingestellt" : "Standard",
+        c.hintergrund, (w) => this._aendern({ ...this._cfg, hintergrund: w || undefined }), ALLE_FARBEN);
+      this._fwHg.dataset.fw = "hintergrund";
+      ed.appendChild(this._fwHg);
 
       // Hauptwert
       h("Hauptwert (groß)");
@@ -845,20 +1432,26 @@ h3:first-child { margin-top: 2px; }
       }
 
       // Ampel
-      h("Ampel (Farbe links)");
+      h("Ampel (Farbe)");
       const a = c.ampel || {};
       this._formen.ampel = formular(this._hass, this._ampelSchema(), {}, (v) => {
-        const am = { ...(this._cfg.ampel || {}), modus: v.modus, entity: v.entity || undefined, attribut: v.attribut && v.attribut !== ZUSTAND ? v.attribut : undefined,
-          grund: v.grund, sonst: v.sonst };
+        const stil = AMPEL_STILE.includes(v.stil) && !(v.stil === "streifen" && !this._eingebettet) ? v.stil : undefined;
+        const am = { ...(this._cfg.ampel || {}), modus: v.modus, entity: v.entity || undefined, attribut: v.attribut && v.attribut !== ZUSTAND ? v.attribut : undefined, stil };
         if (am.entity !== (this._cfg.ampel || {}).entity) am.attribut = undefined;
         if (am.modus === "grenzen" && !(am.grenzen || []).length) am.grenzen = [{ ab: "", farbe: "orange" }];
         if (am.modus === "zustaende" && !(am.zustaende || []).length) am.zustaende = [{ wert: "", farbe: "gruen" }];
         const umbau = am.modus !== ((this._cfg.ampel || {}).modus || "aus") || am.entity !== (this._cfg.ampel || {}).entity;
         this._aendern({ ...this._cfg, ampel: am.modus === "aus" ? undefined : am }, umbau);
-      }, HILFE_AMPEL);
+      }, HILFE_AMPEL, { ...LABEL, stil: "Darstellung" });
       this._formen.ampel.dataset.form = "ampel";
       ed.appendChild(this._formen.ampel);
+      this._fwGrund = null;
       if (a.modus === "grenzen" || a.modus === "zustaende") {
+        const feldGrund = a.modus === "grenzen" ? "grund" : "sonst";
+        this._fwGrund = farbwahl(this._hass, a.modus === "grenzen" ? "Grundfarbe (unter der ersten Grenze)" : "sonst (alle anderen Zustände)", "keine",
+          a[feldGrund], (w) => this._aendern({ ...this._cfg, ampel: { ...(this._cfg.ampel || {}), [feldGrund]: w || undefined } }), AMPEL_FARBEN);
+        this._fwGrund.dataset.fw = feldGrund;
+        ed.appendChild(this._fwGrund);
         const gl = document.createElement("div");
         gl.className = "liste";
         ed.appendChild(gl);
@@ -932,7 +1525,8 @@ h3:first-child { margin-top: 2px; }
         s.push({ name: "entity", selector: { entity: {} } });
         const ent = a.entity || this._cfg.entity;
         if (ent) s.push({ name: "attribut", selector: { select: { options: attributOptionen(this._hass, ent, a.attribut, a.entity ? "" : "wie der Hauptwert"), mode: "dropdown", custom_value: true } } });
-        s.push({ name: a.modus === "grenzen" ? "grund" : "sonst", selector: { select: { options: [{ value: "", label: "keine" }, ...FARB_OPT], mode: "dropdown", custom_value: true } } });
+        const stile = this._eingebettet ? [{ value: "@container", label: "wie im Container eingestellt" }, ...STIL_OPT] : STIL_OPT;
+        s.push({ name: "stil", selector: { select: { options: stile, mode: "dropdown" } } });
       }
       return s;
     }
@@ -955,7 +1549,10 @@ h3:first-child { margin-top: 2px; }
         nachkommastellen: c.nachkommastellen ?? undefined, schrift_modus: c.schrift && c.schrift !== "auto" ? "px" : "auto", schrift_px: Number(c.schrift) || 28,
       });
       setzeSchema(this._formen.ampel, this._ampelSchema());
-      setzeDaten(this._formen.ampel, { modus: a.modus || "aus", entity: a.entity || "", attribut: a.attribut || ZUSTAND, grund: a.grund || "", sonst: a.sonst || "" });
+      setzeDaten(this._formen.ampel, { modus: a.modus || "aus", entity: a.entity || "", attribut: a.attribut || ZUSTAND,
+        stil: AMPEL_STILE.includes(a.stil) ? a.stil : this._eingebettet ? "@container" : "streifen" });
+      if (this._fwHg) this._fwHg.value = c.hintergrund || "";
+      if (this._fwGrund) this._fwGrund.value = (a.modus === "grenzen" ? a.grund : a.sonst) || "";
       setzeSchema(this._formen.aktion, this._aktionSchema());
       setzeDaten(this._formen.aktion, { aktion: c.aktion || "mehr", pfad: c.pfad || "" });
       for (const el of this.shadowRoot.querySelectorAll("[data-zeile]")) {
@@ -967,7 +1564,8 @@ h3:first-child { margin-top: 2px; }
       for (const el of this.shadowRoot.querySelectorAll("[data-ampel]")) {
         const [feld, i] = el.dataset.ampel.split(":");
         const g = (a[feld] || [])[Number(i)] || {};
-        setzeDaten(el, feld === "grenzen" ? { ab: g.ab ?? "", farbe: g.farbe || "" } : { wert: g.wert ?? "", farbe: g.farbe || "" });
+        if (el.localName === "ik-farbwahl") el.value = g.farbe || "";
+        else setzeDaten(el, feld === "grenzen" ? { ab: g.ab ?? "" } : { wert: g.wert ?? "" });
       }
     }
 
@@ -1045,33 +1643,35 @@ h3:first-child { margin-top: 2px; }
 
     _ampelEintrag(feld, g, i) {
       const reihe = document.createElement("div");
-      reihe.className = "reihe";
-      const punkt = document.createElement("span");
-      punkt.className = "farbpunkt";
-      punkt.style.marginTop = "22px";
-      punkt.style.background = farbeCss(g.farbe) || "var(--divider-color)";
-      const schema = [{ type: "grid", name: "", schema: feld === "grenzen"
-        ? [{ name: "ab", selector: { number: { mode: "box", step: "any" } } }, { name: "farbe", selector: { select: { options: FARB_OPT, mode: "dropdown", custom_value: true } } }]
-        : [{ name: "wert", selector: { text: {} } }, { name: "farbe", selector: { select: { options: FARB_OPT, mode: "dropdown", custom_value: true } } }] }];
-      const f = formular(this._hass, schema, {}, (v) => {
+      reihe.className = "reihe ampelzeile";
+      const schema = [feld === "grenzen" ? { name: "ab", selector: { number: { mode: "box", step: "any" } } } : { name: "wert", selector: { text: {} } }];
+      const liste = (fn) => {
         const am = { ...(this._cfg.ampel || {}) };
         const l = [...(am[feld] || [])];
-        l[i] = feld === "grenzen" ? { ab: v.ab ?? "", farbe: v.farbe } : { wert: v.wert ?? "", farbe: v.farbe };
+        fn(l);
         am[feld] = l;
-        punkt.style.background = farbeCss(v.farbe) || "var(--divider-color)";
+        return am;
+      };
+      const f = formular(this._hass, schema, {}, (v) => {
+        const am = liste((l) => {
+          l[i] = feld === "grenzen" ? { ...(l[i] || {}), ab: v.ab ?? "" } : { ...(l[i] || {}), wert: v.wert ?? "" };
+        });
         this._aendern({ ...this._cfg, ampel: am });
       });
       f.dataset.ampel = `${feld}:${i}`;
+      const fw = farbwahl(this._hass, "Farbe", "keine", g.farbe, (w) => {
+        const am = liste((l) => {
+          l[i] = { ...(l[i] || {}), farbe: w || undefined };
+        });
+        this._aendern({ ...this._cfg, ampel: am });
+      }, AMPEL_FARBEN);
+      fw.dataset.ampel = `${feld}:${i}`;
       const weg = knopf("mdi:delete-outline", "entfernen", "rot");
-      weg.style.marginTop = "12px";
       weg.addEventListener("click", () => {
-        const am = { ...(this._cfg.ampel || {}) };
-        const l = [...(am[feld] || [])];
-        l.splice(i, 1);
-        am[feld] = l;
+        const am = liste((l) => l.splice(i, 1));
         this._aendern({ ...this._cfg, ampel: am }, true);
       });
-      reihe.append(punkt, f, weg);
+      reihe.append(f, fw, weg);
       return reihe;
     }
 
@@ -1108,7 +1708,8 @@ h3:first-child { margin-top: 2px; }
           const x = zahlWert(roh.wert);
           const farbe = ampelFarbe(c, this._hass, wertHolen(this._hass, c.entity, c.attribut));
           const name = Object.entries(FARBEN).find(([, v]) => v === farbe);
-          va.innerHTML = `Jetzt: <b>${esc(a.modus === "grenzen" && x !== null ? zahlText(x, istDatum(String(roh.wert)) ? 1 : null, "de") + (istDatum(String(roh.wert)) ? " Tage" : "") : String(roh.wert ?? "–"))}</b> → <b>${farbe ? esc(name ? FARB_NAMEN[name[0]] : farbe) : "keine Farbe"}</b>`;
+          const stil = AMPEL_STILE.includes(a.stil) && farbe ? ` · ${STIL_TEXTE[a.stil]}` : "";
+          va.innerHTML = `Jetzt: <b>${esc(a.modus === "grenzen" && x !== null ? zahlText(x, istDatum(String(roh.wert)) ? 1 : null, "de") + (istDatum(String(roh.wert)) ? " Tage" : "") : String(roh.wert ?? "–"))}</b> → <b>${farbe ? esc(name ? FARB_NAMEN[name[0]] : farbe) : "keine Farbe"}</b>${esc(stil)}`;
         }
       }
     }
@@ -1125,7 +1726,7 @@ h3:first-child { margin-top: 2px; }
 
     set hass(h) {
       this._hass = h;
-      for (const f of this.shadowRoot.querySelectorAll("ha-form, info-kachel-editor")) f.hass = h;
+      for (const f of this.shadowRoot.querySelectorAll("ha-form, info-kachel-editor, ik-farbwahl")) f.hass = h;
     }
 
     setConfig(cfg) {
@@ -1141,7 +1742,9 @@ h3:first-child { margin-top: 2px; }
     }
 
     _senden() {
-      this.dispatchEvent(new CustomEvent("config-changed", { bubbles: true, composed: true, detail: { config: sauber(this._cfg) } }));
+      // Reihen ans Ende, damit die Einstellungen der Karte im YAML oben stehen
+      const { reihen, ...rest } = sauber(this._cfg);
+      this.dispatchEvent(new CustomEvent("config-changed", { bubbles: true, composed: true, detail: { config: reihen ? { ...rest, reihen } : rest } }));
     }
 
     _aendern(neu, umbauen) {
@@ -1203,13 +1806,16 @@ h3:first-child { margin-top: 2px; }
 
     _aufbauen(erzwingen) {
       const R = this._cfg.reihen;
-      const schluessel = JSON.stringify([R.map((r) => r.kacheln.length), [...this._offen].sort(), !!customElements.get("ha-form"),
-        !!customElements.get("ha-sortable"), JSON.stringify(InfoKachelContainerEditor.ablage())]);
+      const schluessel = JSON.stringify([R.map((r) => r.kacheln.length), R.map((r) => !!r.sortierung && r.sortierung !== "keine"), [...this._offen].sort(),
+        !!customElements.get("ha-form"), !!customElements.get("ha-sortable"), JSON.stringify(InfoKachelContainerEditor.ablage())]);
       if (!erzwingen && schluessel === this._struktur && this.shadowRoot.querySelector(".ed")) {
         if (this._kopf) setzeDaten(this._kopf, this._kopfDaten());
+        if (this._fwKarte) this._fwKarte.value = this._cfg.hintergrund || "";
+        if (this._fwKacheln) this._fwKacheln.value = this._cfg.kachel_hintergrund || "";
+        if (this._stilForm) setzeDaten(this._stilForm, { ampel_stil: AMPEL_STILE.includes(this._cfg.ampel_stil) ? this._cfg.ampel_stil : "streifen" });
         this.shadowRoot.querySelectorAll("ha-form[data-reihe]").forEach((f) => {
           const r = R[Number(f.dataset.reihe)];
-          if (r) setzeDaten(f, { titel: r.titel || "", icon: r.icon || "" });
+          if (r) setzeDaten(f, this._reiheDaten(r));
         });
         this.shadowRoot.querySelectorAll("info-kachel-editor").forEach((ed) => {
           const [r, i] = ed.dataset.k.split(":").map(Number);
@@ -1236,16 +1842,39 @@ h3:first-child { margin-top: 2px; }
       h("Karte");
       this._kopf = formular(this._hass, [
         { type: "grid", name: "", schema: [{ name: "titel", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }] },
+        { name: "titel_links", selector: { boolean: {} } },
         { type: "grid", name: "", schema: [
           { name: "spalten", selector: { select: { options: [{ value: "auto", label: "automatisch" }, ...[1, 2, 3, 4, 5, 6].map((n) => ({ value: String(n), label: String(n) }))], mode: "dropdown" } } },
           { name: "min_breite", selector: { number: { min: 80, max: 400, step: 10, mode: "box" } } },
           { name: "min_hoehe", selector: { number: { min: 0, max: 400, step: 4, mode: "box" } } },
         ] },
         { name: "strecken", selector: { boolean: {} } },
-      ], this._kopfDaten(), (v) => this._aendern({ ...this._cfg, titel: v.titel, icon: v.icon, spalten: v.spalten && v.spalten !== "auto" ? Number(v.spalten) : undefined,
+      ], this._kopfDaten(), (v) => this._aendern({ ...this._cfg, titel: v.titel, icon: v.icon, titel_links: v.titel_links ? true : undefined,
+        spalten: v.spalten && v.spalten !== "auto" ? Number(v.spalten) : undefined,
         min_breite: v.min_breite, min_hoehe: v.min_hoehe, strecken: v.strecken ? true : undefined }), HILFE_KARTE, LABEL_KARTE);
       this._kopf.dataset.form = "karte";
       ed.appendChild(this._kopf);
+
+      h("Farben");
+      const c = this._cfg;
+      this._fwKarte = farbwahl(this._hass, "Hintergrund der Karte", "Standard (wie das Design)", c.hintergrund,
+        (w) => this._aendern({ ...this._cfg, hintergrund: w || undefined }), ALLE_FARBEN);
+      this._fwKarte.dataset.fw = "hintergrund";
+      ed.appendChild(this._fwKarte);
+      this._fwKacheln = farbwahl(this._hass, "Hintergrund der Kacheln (alle)", "Standard (grau)", c.kachel_hintergrund,
+        (w) => this._aendern({ ...this._cfg, kachel_hintergrund: w || undefined }), ALLE_FARBEN);
+      this._fwKacheln.dataset.fw = "kachel_hintergrund";
+      ed.appendChild(this._fwKacheln);
+      this._stilForm = formular(this._hass, [{ name: "ampel_stil", selector: { select: { options: STIL_OPT, mode: "dropdown" } } }],
+        { ampel_stil: AMPEL_STILE.includes(c.ampel_stil) ? c.ampel_stil : "streifen" },
+        (v) => this._aendern({ ...this._cfg, ampel_stil: AMPEL_STILE.includes(v.ampel_stil) && v.ampel_stil !== "streifen" ? v.ampel_stil : undefined }),
+        HILFE_KARTE, LABEL_KARTE);
+      this._stilForm.dataset.form = "stil";
+      ed.appendChild(this._stilForm);
+      const hf = document.createElement("div");
+      hf.className = "hinweis";
+      hf.textContent = "Bei „ganze Kachel (kräftig)“ und eigenen Hintergründen wählt die Karte die Schrift automatisch hell oder dunkel. Einzelne Kacheln können eigene Farben haben.";
+      ed.appendChild(hf);
 
       h(`Reihen (${R.length})`);
       const liste = document.createElement("div");
@@ -1273,8 +1902,12 @@ h3:first-child { margin-top: 2px; }
 
     _kopfDaten() {
       const c = this._cfg;
-      return { titel: c.titel || "", icon: c.icon || "", spalten: c.spalten ? String(c.spalten) : "auto",
+      return { titel: c.titel || "", icon: c.icon || "", titel_links: !!c.titel_links, spalten: c.spalten ? String(c.spalten) : "auto",
         min_breite: c.min_breite ?? undefined, min_hoehe: c.min_hoehe ?? undefined, strecken: !!c.strecken };
+    }
+
+    _reiheDaten(r) {
+      return { titel: r.titel || "", icon: r.icon || "", sortierung: SORTIERUNGEN.some(([w]) => w === r.sortierung) ? r.sortierung : "keine", titel_links: !!r.titel_links };
     }
 
     _reiheBox(reihe, ri) {
@@ -1297,14 +1930,26 @@ h3:first-child { margin-top: 2px; }
       }));
       leiste.append(hoch, runter, weg);
       box.appendChild(leiste);
-      const f = formular(this._hass, [{ type: "grid", name: "", schema: [{ name: "titel", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }] }],
-        { titel: reihe.titel || "", icon: reihe.icon || "" }, (v) => {
-          const reihen = this._reihenKopie();
-          reihen[ri] = { ...reihen[ri], titel: v.titel, icon: v.icon };
-          this._aendern({ ...this._cfg, reihen });
-        }, {}, LABEL_REIHE);
+      const f = formular(this._hass, [
+        { type: "grid", name: "", schema: [{ name: "titel", selector: { text: {} } }, { name: "icon", selector: { icon: {} } }] },
+        { name: "titel_links", selector: { boolean: {} } },
+        { name: "sortierung", selector: { select: { options: SORT_OPT, mode: "dropdown" } } },
+      ], this._reiheDaten(reihe), (v) => {
+        const reihen = this._reihenKopie();
+        const alt = reihen[ri];
+        const sortierung = v.sortierung && v.sortierung !== "keine" ? v.sortierung : undefined;
+        const { kacheln, ...rest } = alt;
+        reihen[ri] = { ...rest, titel: v.titel, icon: v.icon, titel_links: v.titel_links ? true : undefined, sortierung, kacheln };
+        this._aendern({ ...this._cfg, reihen }, !!sortierung !== !!(alt.sortierung && alt.sortierung !== "keine"));
+      }, {}, LABEL_REIHE);
       f.dataset.reihe = String(ri);
       box.appendChild(f);
+      if (reihe.sortierung && reihe.sortierung !== "keine") {
+        const hs = document.createElement("div");
+        hs.className = "hinweis";
+        hs.textContent = "Die Karte sortiert diese Reihe selbst – die Reihenfolge hier gilt nur bei Gleichstand.";
+        box.appendChild(hs);
+      }
 
       const kl = document.createElement("div");
       kl.className = "liste kliste";
