@@ -2124,8 +2124,8 @@ h3:first-child { margin-top: 2px; }
   window.customCards = window.customCards || [];
   if (!window.customCards.some((c) => c.type === "info-kachel")) {
     window.customCards.push(
-      { type: "info-kachel", name: "Info-Kachel", description: "Eine Kachel: Titel, großer Hauptwert, Zeilen mit weiteren Werten, Ampelfarbe – alles im Editor einstellbar.", preview: true },
-      { type: "info-kachel-container", name: "Info-Kachel-Container", description: "Eine oder mehrere Reihen mit Überschrift und beliebig vielen Info-Kacheln.", preview: true },
+      { type: "info-kachel", name: "peBs Info-Kachel", description: "Eine Kachel: Titel, großer Hauptwert, Zeilen mit weiteren Werten, Ampelfarbe – alles im Editor einstellbar.", preview: true },
+      { type: "info-kachel-container", name: "peBs Info-Kachel-Container", description: "Eine oder mehrere Reihen mit Überschrift und beliebig vielen Info-Kacheln.", preview: true },
     );
   }
   console.info(`%c INFO-KACHEL %c ${IK_VERSION} `, "background:#2a78d6;color:#fff;border-radius:3px 0 0 3px", "background:#ddd;color:#000;border-radius:0 3px 3px 0");
