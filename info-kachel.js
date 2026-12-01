@@ -19,7 +19,7 @@
  * Container: Titel bzw. Überschrift wahlweise links als erstes Feld der Reihe; Reihen automatisch sortieren
  * (z. B. nächster Termin zuerst).
  *
- * Quelle: https://github.com/bryce2071/info-kachel (MIT-Lizenz)
+ * Quelle: https://github.com/bryce2071/peBs-info-kachel (MIT-Lizenz)
  */
 
 const IK_VERSION = "1.1.0";
