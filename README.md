@@ -136,6 +136,11 @@ reihen:
 - **Farben:** `gruen`, `orange`, `rot`, `blau`, `lila`, `grau`, `gelb`, `weiss`, `schwarz`, `durchsichtig`
   (Groß-/Kleinschreibung egal, auch „Grün“) oder eigene: `#hex`, `rgb()`, `hsl()`, `var(--…)`.
 
+## ✕ zum Leeren
+
+Im Karten-Editor zeigt das Feld „Farbe als Code“ rechts ein ✕, sobald etwas drinsteht und du darin schreibst
+(am Rechner auch beim Darüberfahren). Ein Tipp darauf leert das Feld, Strg+Z holt den Text gleich danach zurück.
+
 ## Markieren und kopieren
 
 Texte und Zahlen lassen sich markieren – am Handy lange antippen, am Rechner mit der Maus ziehen oder doppelt klicken – und dann wie gewohnt kopieren. Home Assistant sperrt das im Dashboard sonst. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach. Antippen löst wie bisher die Aktion der Kachel aus – nur nicht am Ende einer Markierung.
