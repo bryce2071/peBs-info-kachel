@@ -136,6 +136,10 @@ reihen:
 - **Farben:** `gruen`, `orange`, `rot`, `blau`, `lila`, `grau`, `gelb`, `weiss`, `schwarz`, `durchsichtig`
   (Groß-/Kleinschreibung egal, auch „Grün“) oder eigene: `#hex`, `rgb()`, `hsl()`, `var(--…)`.
 
+## Markieren und kopieren
+
+Texte und Zahlen lassen sich markieren – am Handy lange antippen, am Rechner mit der Maus ziehen oder doppelt klicken – und dann wie gewohnt kopieren. Home Assistant sperrt das im Dashboard sonst. Solange etwas markiert ist, aktualisiert sich die Karte nicht, damit die Markierung bleibt; danach holt sie es nach. Antippen löst wie bisher die Aktion der Kachel aus – nur nicht am Ende einer Markierung.
+
 ## Hinweise
 
 - Eine Datei ohne fremde Bibliotheken; der Editor nutzt die Bausteine von Home Assistant.
