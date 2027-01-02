@@ -22,7 +22,7 @@
  * Quelle: https://github.com/bryce2071/peBs-ha-infokachel-card (MIT-Lizenz)
  */
 
-const IK_VERSION = "1.6.0";
+const IK_VERSION = "1.6.1";
 const NB = String.fromCharCode(160); // geschütztes Leerzeichen
 const WT = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
 const ZUSTAND = "@zustand";
@@ -2356,8 +2356,7 @@ h3:first-child { margin-top: 2px; }
 .kachel-kopf { display: flex; align-items: center; gap: 6px; cursor: pointer; padding: 2px 0 4px; }
 .kachel-kopf .name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .kachel-kopf .name small { color: var(--secondary-text-color); font-weight: 400; margin-left: 6px; }
-.kachel-kopf .pfeil { transition: transform .15s; color: var(--secondary-text-color); display: inline-flex; }
-.eintrag.offen .kachel-kopf .pfeil { transform: rotate(90deg); }
+.kachel-kopf .pfeil { flex: none; color: var(--secondary-text-color); display: inline-flex; }
 .farbpunkt { width: 10px; height: 10px; border-radius: 50%; flex: none; background: var(--divider-color); }
 .kliste:empty { min-height: 30px; border: 1px dashed var(--divider-color, rgba(127,127,127,.3)); border-radius: 8px; }
 .reihe-box { padding: 8px 8px 10px; background: rgba(127,127,127,.04); }
@@ -3120,7 +3119,7 @@ h3:first-child { margin-top: 2px; }
       const kopf = document.createElement("div");
       kopf.className = "kachel-kopf";
       kopf.dataset.k = schl;
-      kopf.innerHTML = `${this._ziehen ? `<span class="griff" title="ziehen zum Verschieben"><ha-icon icon="mdi:drag"></ha-icon></span>` : ""}<span class="pfeil"><ha-icon icon="mdi:chevron-right"></ha-icon></span><span class="farbpunkt"></span><span class="name"></span>`;
+      kopf.innerHTML = `${this._ziehen ? `<span class="griff" title="ziehen zum Verschieben"><ha-icon icon="mdi:drag"></ha-icon></span>` : ""}<span class="farbpunkt"></span><span class="name"></span>`;
       const griff = kopf.querySelector(".griff");
       if (griff) griff.addEventListener("click", (e) => e.stopPropagation());
       const hoch = knopf("mdi:arrow-up", "nach vorn");
@@ -3147,7 +3146,10 @@ h3:first-child { margin-top: 2px; }
         reihen[r].kacheln.splice(i, 1);
         schatten[r].splice(i, 1);
       })));
-      kopf.append(hoch, runter, kopie, dupl, aus, weg);
+      const pfeil = document.createElement("span"); // Doppelpfeil rechts wie in allen peBs-Karten; die ganze Zeile klappt auf
+      pfeil.className = "pfeil";
+      pfeil.innerHTML = `<ha-icon icon="mdi:chevron-double-${this._offen.has(schl) ? "up" : "down"}"></ha-icon>`;
+      kopf.append(hoch, runter, kopie, dupl, aus, weg, pfeil);
       kopf.addEventListener("click", () => {
         if (this._offen.has(schl)) this._offen.delete(schl);
         else this._offen.add(schl);
